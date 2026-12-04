@@ -6,7 +6,6 @@ Thumbs.db
 __pycache__/
 *.pyc
 .venv/
-.python-version
 dist/
 *.spec
 

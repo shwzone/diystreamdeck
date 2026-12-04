@@ -1,7 +1,10 @@
+import os
 import struct
+import subprocess
 import threading
 import time
 import zlib
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance
 
@@ -146,3 +149,83 @@ class FakeDevice:
             self.brightness = data[0]
             return self._reply(packet)
         self._nack(packet, p.ERR_UNKNOWN_CMD)
+
+
+def host_command() -> list[str]:
+    binary = Path(__file__).resolve().parents[2] / "firmware" / "build" / "deck_host"
+    if os.name != "nt":
+        return [str(binary)]
+    return ["wsl.exe", "-e", f"/mnt/{binary.drive[0].lower()}{binary.as_posix()[2:]}"]
+
+
+class CDevice(FakeDevice):
+    def __init__(self, transport, command=None):
+        self._transport = transport
+        self._lock = threading.Lock()
+        self._tx_lock = threading.Lock()
+        self._running = True
+        self.waiting = True
+        self.dirty = True
+        self._reset()
+        self._proc = subprocess.Popen(
+            command or host_command(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if self._record() is None:
+            raise RuntimeError("C 기기를 시작하지 못했다. firmware 폴더에서 make를 먼저 돌린다")
+        threading.Thread(target=self._pump_in, daemon=True).start()
+        threading.Thread(target=self._pump_out, daemon=True).start()
+
+    def stop(self) -> None:
+        self._running = False
+        with self._tx_lock:
+            self._proc.stdin.close()
+        try:
+            self._proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+
+    def _record(self) -> tuple[int, bytes] | None:
+        header = self._proc.stdout.read(3)
+        if len(header) < 3:
+            return None
+        return header[0], self._proc.stdout.read(header[1] | header[2] << 8)
+
+    def _send(self, kind: bytes, body: bytes) -> None:
+        with self._tx_lock:
+            try:
+                self._proc.stdin.write(kind + struct.pack("<H", len(body)) + body)
+                self._proc.stdin.flush()
+            except (OSError, ValueError):
+                self._running = False
+
+    def _event(self, cmd: int, payload: bytes) -> None:
+        self._send(b"K" if cmd == p.KEY_EVENT else b"N", payload)
+
+    def _pump_in(self) -> None:
+        while self._running:
+            data = self._transport.read()
+            for start in range(0, len(data), 1024):
+                self._send(b"D", data[start : start + 1024])
+
+    def _pump_out(self) -> None:
+        while record := self._record():
+            kind, body = chr(record[0]), record[1]
+            if kind == "D":
+                self._transport.write(body)
+                continue
+            with self._lock:
+                self.dirty = True
+                if kind == "I":
+                    self._screen.paste(icons.from_rgb565(body[1:]), (body[0] % 4 * CELL, body[0] // 4 * CELL))
+                elif kind == "V":
+                    self.knob_values[body[0]] = None if body[1] == p.KNOB_HIDE else body[1]
+                elif kind == "B":
+                    self.brightness = body[0]
+                elif kind == "W":
+                    self.waiting = bool(body[0])
+                elif kind == "Z":
+                    self._reset()
+        self._proc.stdout.close()

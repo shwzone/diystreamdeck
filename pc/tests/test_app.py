@@ -22,6 +22,8 @@ def wait_for(condition, timeout=5.0):
 
 
 class AppTest(unittest.TestCase):
+    device_class = FakeDevice
+
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.path = Path(self.dir.name) / "config.json"
@@ -36,7 +38,7 @@ class AppTest(unittest.TestCase):
         second["knobs"] = [{"preset": "none"}, {"preset": "profile"}]
         self.path.write_text(json.dumps({"brightness": 50, "profiles": [first, second]}), encoding="utf-8")
         pc, dev = pipe()
-        self.device = FakeDevice(dev)
+        self.device = self.device_class(dev)
         self.app = App(self.path, open_transport=lambda: pc)
         self.app.start()
         self.assertTrue(wait_for(lambda: self.app.status.startswith("연결됨")))

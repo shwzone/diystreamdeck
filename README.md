@@ -50,6 +50,7 @@ uv run python -m deck --fake
 | 옵션 | 내용 |
 |---|---|
 | `--fake` | 보드 없이 가짜 기기로 실행. 화면의 기기 그림에서 키를 두 번 클릭하면 눌림, 노브 위에서 휠을 굴리면 돌리기 |
+| `--fake-c` | 가짜 기기 자리에 C로 빌드한 펌웨어 코어를 쓴다. 먼저 `firmware`에서 `make`를 돌려야 한다 |
 | `--port COM5` | 시리얼 포트 지정. 없으면 자동으로 찾는다 |
 | `--config 경로` | 설정 파일 위치. 기본값은 `%APPDATA%\diystreamdeck\config.json` |
 | `--hidden` | 창을 띄우지 않고 트레이로 시작 |
@@ -64,8 +65,10 @@ uv run python -m deck --fake
 
 ```
 cd firmware
-make test
+make
 ```
+
+`make`는 테스트를 돌리고 `build/deck_host`를 만든다. `deck_host`는 펌웨어 코어를 PC에서 돌리는 프로그램으로, 표준 입출력으로 시리얼 바이트와 키·화면 상태를 주고받는다. 이 파일이 있으면 PC 프로그램 테스트가 파이썬 가짜 기기에 쓰는 것과 같은 테스트를 C 코드에도 돌린다.
 
 ## 커밋 규칙
 

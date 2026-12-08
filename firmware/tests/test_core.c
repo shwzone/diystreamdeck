@@ -396,7 +396,7 @@ static void turn(deck_encoder *encoder, const uint8_t *ab, size_t count)
 static void test_encoder_counts_detents(void)
 {
     deck_encoder encoder;
-    deck_encoder_init(&encoder, 0, 0);
+    deck_encoder_init(&encoder, 0);
     TURN(&encoder, 2, 3, 1, 0, 2, 3);
     CHECK(deck_encoder_take(&encoder) == 3);
     CHECK(deck_encoder_take(&encoder) == 0);
@@ -404,22 +404,32 @@ static void test_encoder_counts_detents(void)
     CHECK(deck_encoder_take(&encoder) == -2);
 }
 
-static void test_encoder_ignores_bounce_and_glitches(void)
+static void test_encoder_ignores_b_at_detent(void)
 {
     deck_encoder encoder;
-    deck_encoder_init(&encoder, 0, 0);
-    TURN(&encoder, 2, 0, 2, 0, 1, 0);
+    deck_encoder_init(&encoder, 1);
+    TURN(&encoder, 3, 2, 3, 2, 3, 2);
     CHECK(deck_encoder_take(&encoder) == 0);
-    TURN(&encoder, 2, 3, 2, 3, 2, 3);
+    TURN(&encoder, 0);
+    CHECK(deck_encoder_take(&encoder) == -1);
+    TURN(&encoder, 1, 0, 1, 0);
+    CHECK(deck_encoder_take(&encoder) == 0);
+}
+
+static void test_encoder_bounce_on_a_cancels(void)
+{
+    deck_encoder encoder;
+    deck_encoder_init(&encoder, 0);
+    TURN(&encoder, 2, 0, 2, 0, 2);
     CHECK(deck_encoder_take(&encoder) == 1);
-    TURN(&encoder, 0, 3, 1, 0);
-    CHECK(deck_encoder_take(&encoder) == 1);
+    TURN(&encoder, 0, 2, 0);
+    CHECK(deck_encoder_take(&encoder) == -1);
 }
 
 static void test_encoder_take_is_clamped(void)
 {
     deck_encoder encoder;
-    deck_encoder_init(&encoder, 0, 0);
+    deck_encoder_init(&encoder, 0);
     for (int i = 0; i < 100; i++)
         TURN(&encoder, 2, 3, 1, 0);
     CHECK(deck_encoder_take(&encoder) == 127);
@@ -445,7 +455,8 @@ int main(void)
     RUN(test_buttons_are_independent);
     RUN(test_buttons_survive_timer_wraparound);
     RUN(test_encoder_counts_detents);
-    RUN(test_encoder_ignores_bounce_and_glitches);
+    RUN(test_encoder_ignores_b_at_detent);
+    RUN(test_encoder_bounce_on_a_cancels);
     RUN(test_encoder_take_is_clamped);
     printf("%s\n", failures ? "FAILED" : "all passed");
     return failures != 0;

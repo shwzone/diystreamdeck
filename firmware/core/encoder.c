@@ -1,38 +1,20 @@
 #include "encoder.h"
 
-static const int8_t STEP[16] = {
-    0, -1, +1, 0,
-    +1, 0, 0, -1,
-    -1, 0, 0, +1,
-    0, +1, -1, 0,
-};
-
-static uint8_t read_state(bool a, bool b)
+void deck_encoder_init(deck_encoder *encoder, bool a)
 {
-    return (uint8_t)(a << 1 | b);
-}
-
-static bool at_rest(uint8_t state)
-{
-    return state == 3 || (DECK_ENCODER_EDGES_PER_DETENT == 2 && state == 0);
-}
-
-void deck_encoder_init(deck_encoder *encoder, bool a, bool b)
-{
-    encoder->state = read_state(a, b);
+    encoder->a = a;
     encoder->edges = 0;
     encoder->detents = 0;
 }
 
 void deck_encoder_update(deck_encoder *encoder, bool a, bool b)
 {
-    uint8_t state = read_state(a, b);
-    if (state == encoder->state)
+    if (a == encoder->a)
         return;
-    encoder->edges += STEP[encoder->state << 2 | state];
-    encoder->state = state;
-    if (at_rest(state)) {
-        encoder->detents += encoder->edges / DECK_ENCODER_EDGES_PER_DETENT;
+    encoder->a = a;
+    encoder->edges += (a != b) ? 1 : -1;
+    if (DECK_ENCODER_A_EDGES_PER_DETENT == 1 || a == DECK_ENCODER_A_LEVEL_AT_DETENT) {
+        encoder->detents += encoder->edges / DECK_ENCODER_A_EDGES_PER_DETENT;
         encoder->edges = 0;
     }
 }

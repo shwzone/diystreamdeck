@@ -1,9 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "buttons.h"
-#include "device.h"
-#include "encoder.h"
+#include "input.h"
 
 static int failures;
 static const char *current_test;
@@ -337,8 +335,8 @@ static void on_button(void *ctx, uint8_t index, bool down)
 
 static void test_buttons_ignore_bounce(void)
 {
-    static deck_buttons buttons;
-    memset(&buttons, 0, sizeof buttons);
+    deck_buttons buttons;
+    deck_buttons_init(&buttons, 0);
     changes = 0;
     const uint16_t bounce[] = {0x08, 0x00, 0x08, 0x00, 0x08};
     for (uint32_t ms = 0; ms < 5; ms++)
@@ -362,21 +360,34 @@ static void test_buttons_ignore_bounce(void)
 
 static void test_buttons_are_independent(void)
 {
-    static deck_buttons buttons;
-    memset(&buttons, 0, sizeof buttons);
+    deck_buttons buttons;
+    deck_buttons_init(&buttons, 0);
     changes = 0;
-    deck_buttons_update(&buttons, 0x201, 0, on_button, NULL);
-    deck_buttons_update(&buttons, 0x201, 10, on_button, NULL);
-    CHECK(changes == 2 && last_index == 9 && last_down);
-    deck_buttons_update(&buttons, 0x200, 20, on_button, NULL);
-    deck_buttons_update(&buttons, 0x200, 30, on_button, NULL);
+    deck_buttons_update(&buttons, 0x8001, 0, on_button, NULL);
+    deck_buttons_update(&buttons, 0x8001, 10, on_button, NULL);
+    CHECK(changes == 2 && last_index == 15 && last_down);
+    deck_buttons_update(&buttons, 0x8000, 20, on_button, NULL);
+    deck_buttons_update(&buttons, 0x8000, 30, on_button, NULL);
     CHECK(changes == 3 && last_index == 0 && !last_down);
+}
+
+static void test_button_held_at_start_is_not_an_event(void)
+{
+    deck_buttons buttons;
+    deck_buttons_init(&buttons, 0x04);
+    changes = 0;
+    deck_buttons_update(&buttons, 0x04, 0, on_button, NULL);
+    deck_buttons_update(&buttons, 0x04, 100, on_button, NULL);
+    CHECK(changes == 0);
+    deck_buttons_update(&buttons, 0x00, 200, on_button, NULL);
+    deck_buttons_update(&buttons, 0x00, 210, on_button, NULL);
+    CHECK(changes == 1 && last_index == 2 && !last_down);
 }
 
 static void test_buttons_survive_timer_wraparound(void)
 {
-    static deck_buttons buttons;
-    memset(&buttons, 0, sizeof buttons);
+    deck_buttons buttons;
+    deck_buttons_init(&buttons, 0);
     changes = 0;
     deck_buttons_update(&buttons, 0x01, 0xFFFFFFFC, on_button, NULL);
     deck_buttons_update(&buttons, 0x01, 0x00000005, on_button, NULL);
@@ -436,6 +447,59 @@ static void test_encoder_take_is_clamped(void)
     CHECK(deck_encoder_take(&encoder) == 73);
 }
 
+static void test_input_sends_key_and_knob_press(void)
+{
+    static deck_input input;
+    deck_pins pins = {0, 0, 0, 0};
+    start();
+    deck_input_init(&input, &pins, 0);
+
+    pins.keys_pressed = 1 << 3;
+    deck_input_update(&input, &dev, &pins, 1);
+    CHECK(m.writes == 0);
+    deck_input_update(&input, &dev, &pins, 11);
+    CHECK(m.writes == 1 && m.tx[3] == DECK_KEY_EVENT && m.tx[5] == 3 && m.tx[6] == 1);
+
+    pins.knobs_pressed = 1 << 1;
+    deck_input_update(&input, &dev, &pins, 30);
+    deck_input_update(&input, &dev, &pins, 40);
+    CHECK(m.writes == 2 && m.tx[3] == DECK_KNOB_EVENT);
+    CHECK(m.tx[5] == 1 && m.tx[6] == DECK_KNOB_PRESS && m.tx[7] == 0);
+
+    pins.knobs_pressed = 0;
+    deck_input_update(&input, &dev, &pins, 50);
+    deck_input_update(&input, &dev, &pins, 60);
+    CHECK(m.writes == 3 && m.tx[5] == 1 && m.tx[6] == DECK_KNOB_RELEASE);
+}
+
+static void test_input_reports_rotation_in_batches(void)
+{
+    static deck_input input;
+    deck_pins pins = {0, 0, 0, 0};
+    const uint8_t clockwise[] = {2, 3, 1, 0};
+    start();
+    deck_input_init(&input, &pins, 0);
+
+    for (uint32_t ms = 1; ms <= 6; ms++) {
+        uint8_t ab = clockwise[(ms - 1) % 4];
+        pins.knob_a_high = (uint8_t)(ab >> 1);
+        pins.knob_b_high = (uint8_t)(ab & 1);
+        deck_input_update(&input, &dev, &pins, ms);
+    }
+    CHECK(m.writes == 0);
+    deck_input_update(&input, &dev, &pins, 20);
+    CHECK(m.writes == 1 && m.tx[3] == DECK_KNOB_EVENT);
+    CHECK(m.tx[5] == 0 && m.tx[6] == DECK_KNOB_ROTATE && (int8_t)m.tx[7] == 3);
+    deck_input_update(&input, &dev, &pins, 40);
+    CHECK(m.writes == 1);
+
+    pins.knob_a_high |= 1 << 1;
+    pins.knob_b_high |= 1 << 1;
+    deck_input_update(&input, &dev, &pins, 41);
+    deck_input_update(&input, &dev, &pins, 60);
+    CHECK(m.writes == 2 && m.tx[5] == 1 && (int8_t)m.tx[7] == -1);
+}
+
 int main(void)
 {
     RUN(test_crc);
@@ -453,11 +517,14 @@ int main(void)
     RUN(test_events_match_document);
     RUN(test_buttons_ignore_bounce);
     RUN(test_buttons_are_independent);
+    RUN(test_button_held_at_start_is_not_an_event);
     RUN(test_buttons_survive_timer_wraparound);
     RUN(test_encoder_counts_detents);
     RUN(test_encoder_ignores_b_at_detent);
     RUN(test_encoder_bounce_on_a_cancels);
     RUN(test_encoder_take_is_clamped);
+    RUN(test_input_sends_key_and_knob_press);
+    RUN(test_input_reports_rotation_in_batches);
     printf("%s\n", failures ? "FAILED" : "all passed");
     return failures != 0;
 }

@@ -1,10 +1,18 @@
 #include "buttons.h"
 
-void deck_buttons_update(deck_buttons *buttons, uint16_t raw, uint32_t now_ms, deck_button_fn on_change, void *ctx)
+#include <string.h>
+
+void deck_buttons_init(deck_buttons *buttons, uint16_t pressed)
 {
-    for (uint8_t index = 0; index < DECK_BUTTONS; index++) {
+    memset(buttons, 0, sizeof *buttons);
+    buttons->stable = pressed;
+}
+
+void deck_buttons_update(deck_buttons *buttons, uint16_t pressed, uint32_t now_ms, deck_button_fn on_change, void *ctx)
+{
+    for (uint8_t index = 0; index < DECK_BUTTONS_MAX; index++) {
         uint16_t bit = (uint16_t)(1u << index);
-        if (!((raw ^ buttons->stable) & bit)) {
+        if (!((pressed ^ buttons->stable) & bit)) {
             buttons->changing &= (uint16_t)~bit;
         } else if (!(buttons->changing & bit)) {
             buttons->changing |= bit;

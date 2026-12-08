@@ -20,7 +20,10 @@ def main() -> None:
         from .transport import pipe
 
         pc_end, device_end = pipe()
-        fake = (CDevice if args.fake_c else FakeDevice)(device_end)
+        try:
+            fake = (CDevice if args.fake_c else FakeDevice)(device_end)
+        except RuntimeError as error:
+            parser.error(str(error))
         app = App(args.config, open_transport=lambda: pc_end)
     else:
         app = App(args.config)

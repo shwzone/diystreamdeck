@@ -18,30 +18,27 @@ CELL = 120
 STRIP_TOP = 240
 IDLE_TIMEOUT = 3.0
 FIRMWARE = (0, 1, 0)
+HOST_START_TIMEOUT = 20.0
+HOST_RECORD_MAX = 1024
 
 
-class FakeDevice:
-    def __init__(self, transport):
-        self._transport = transport
-        self._parser = p.Parser()
+class DeviceView:
+    def __init__(self):
         self._lock = threading.Lock()
-        self._seq = 0
-        self._running = True
-        self._last_rx = time.monotonic()
         self.waiting = True
         self.dirty = True
-        self._reset()
-        threading.Thread(target=self._loop, daemon=True).start()
+        self._clear_screen()
 
-    def _reset(self) -> None:
+    def _clear_screen(self) -> None:
         self._screen = Image.new("RGB", SCREEN, "black")
-        self._transfer = None
-        self._last = None
         self.knob_values = [None] * KNOBS
         self.brightness = 100
 
-    def stop(self) -> None:
-        self._running = False
+    def _draw_icon(self, key: int, rgb565: bytes) -> None:
+        self._screen.paste(icons.from_rgb565(rgb565), (key % 4 * CELL, key // 4 * CELL))
+
+    def _event(self, cmd: int, payload: bytes) -> None:
+        raise NotImplementedError
 
     def key(self, key: int, down: bool) -> None:
         self._event(p.KEY_EVENT, bytes([key, int(down)]))
@@ -69,6 +66,27 @@ class FakeDevice:
                 draw.rectangle((16, top + 6, 16 + 360 * value // 100, top + 22), fill="#4aa3ff")
                 draw.text((464, top + 14), str(value), font=icons.font(22), fill="white", anchor="rm")
             return ImageEnhance.Brightness(image).enhance(self.brightness / 100)
+
+
+class FakeDevice(DeviceView):
+    def __init__(self, transport):
+        super().__init__()
+        self._transport = transport
+        self._parser = p.Parser()
+        self._seq = 0
+        self._running = True
+        self._last_rx = time.monotonic()
+        self._transfer = None
+        self._last = None
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _reset(self) -> None:
+        self._clear_screen()
+        self._transfer = None
+        self._last = None
+
+    def stop(self) -> None:
+        self._running = False
 
     def _event(self, cmd: int, payload: bytes) -> None:
         with self._lock:
@@ -134,7 +152,7 @@ class FakeDevice:
             self._transfer = None
             if len(buffer) != total or zlib.crc32(buffer) != crc:
                 return self._nack(packet, p.ERR_ICON_CRC)
-            self._screen.paste(icons.from_rgb565(bytes(buffer)), (key % 4 * CELL, key // 4 * CELL))
+            self._draw_icon(key, bytes(buffer))
             return self._reply(packet)
         if cmd == p.KNOB_VALUE:
             if len(data) != 2 or (data[1] > 100 and data[1] != p.KNOB_HIDE):
@@ -158,25 +176,25 @@ def host_command() -> list[str]:
     return ["wsl.exe", "-e", f"/mnt/{binary.drive[0].lower()}{binary.as_posix()[2:]}"]
 
 
-class CDevice(FakeDevice):
+class CDevice(DeviceView):
     def __init__(self, transport, command=None):
+        super().__init__()
         self._transport = transport
-        self._lock = threading.Lock()
         self._tx_lock = threading.Lock()
         self._running = True
-        self.waiting = True
-        self.dirty = True
-        self._reset()
+        self._started = threading.Event()
         self._proc = subprocess.Popen(
             command or host_command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        if self._record() is None:
+        threading.Thread(target=self._pump_out, daemon=True).start()
+        if not self._started.wait(HOST_START_TIMEOUT) or self._proc.poll() is not None:
+            self._proc.kill()
+            self._proc.stdin.close()
             raise RuntimeError("C 기기를 시작하지 못했다. firmware 폴더에서 make를 먼저 돌린다")
         threading.Thread(target=self._pump_in, daemon=True).start()
-        threading.Thread(target=self._pump_out, daemon=True).start()
 
     def stop(self) -> None:
         self._running = False
@@ -187,11 +205,11 @@ class CDevice(FakeDevice):
         except subprocess.TimeoutExpired:
             self._proc.kill()
 
-    def _record(self) -> tuple[int, bytes] | None:
+    def _record(self) -> tuple[str, bytes] | None:
         header = self._proc.stdout.read(3)
         if len(header) < 3:
             return None
-        return header[0], self._proc.stdout.read(header[1] | header[2] << 8)
+        return chr(header[0]), self._proc.stdout.read(header[1] | header[2] << 8)
 
     def _send(self, kind: bytes, body: bytes) -> None:
         with self._tx_lock:
@@ -207,25 +225,30 @@ class CDevice(FakeDevice):
     def _pump_in(self) -> None:
         while self._running:
             data = self._transport.read()
-            for start in range(0, len(data), 1024):
-                self._send(b"D", data[start : start + 1024])
+            for start in range(0, len(data), HOST_RECORD_MAX):
+                self._send(b"D", data[start : start + HOST_RECORD_MAX])
 
     def _pump_out(self) -> None:
         while record := self._record():
-            kind, body = chr(record[0]), record[1]
-            if kind == "D":
-                self._transport.write(body)
-                continue
-            with self._lock:
-                self.dirty = True
-                if kind == "I":
-                    self._screen.paste(icons.from_rgb565(body[1:]), (body[0] % 4 * CELL, body[0] // 4 * CELL))
-                elif kind == "V":
-                    self.knob_values[body[0]] = None if body[1] == p.KNOB_HIDE else body[1]
-                elif kind == "B":
-                    self.brightness = body[0]
-                elif kind == "W":
-                    self.waiting = bool(body[0])
-                elif kind == "Z":
-                    self._reset()
+            self._apply(*record)
+            self._started.set()
         self._proc.stdout.close()
+        self._proc.wait()
+        self._started.set()
+
+    def _apply(self, kind: str, body: bytes) -> None:
+        if kind == "D":
+            self._transport.write(body)
+            return
+        with self._lock:
+            self.dirty = True
+            if kind == "I":
+                self._draw_icon(body[0], body[1:])
+            elif kind == "V":
+                self.knob_values[body[0]] = None if body[1] == p.KNOB_HIDE else body[1]
+            elif kind == "B":
+                self.brightness = body[0]
+            elif kind == "W":
+                self.waiting = bool(body[0])
+            elif kind == "Z":
+                self._clear_screen()

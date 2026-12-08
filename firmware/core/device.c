@@ -81,12 +81,11 @@ static void icon_end(deck_device *device, const deck_packet *packet)
     ack(device, packet);
 }
 
-static void handle(void *ctx, const deck_packet *packet)
+static void handle(deck_device *device, const deck_packet *packet, uint32_t now_ms)
 {
-    deck_device *device = ctx;
     const uint8_t *data = packet->payload;
 
-    device->last_rx_ms = device->now_ms;
+    device->last_rx_ms = now_ms;
     if (device->waiting) {
         device->waiting = false;
         device->port.waiting(device->port.ctx, false);
@@ -124,8 +123,14 @@ static void handle(void *ctx, const deck_packet *packet)
 
 void deck_device_rx(deck_device *device, const uint8_t *data, size_t len, uint32_t now_ms)
 {
-    device->now_ms = now_ms;
-    deck_parser_feed(&device->parser, data, len, now_ms, handle, device);
+    while (len) {
+        size_t used = deck_parser_write(&device->parser, data, len, now_ms);
+        data += used;
+        len -= used;
+        deck_packet packet;
+        while (deck_parser_read(&device->parser, &packet))
+            handle(device, &packet, now_ms);
+    }
 }
 
 void deck_device_tick(deck_device *device, uint32_t now_ms)

@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -20,13 +22,20 @@ enum {
 
 #define REC_HEADER 3
 #define REC_MAX_BODY 2048
+#define TICK_MS 50
+
+static void fail(const char *what)
+{
+    perror(what);
+    exit(1);
+}
 
 static void put(const uint8_t *data, size_t len)
 {
     while (len) {
         ssize_t written = write(STDOUT_FILENO, data, len);
-        if (written <= 0)
-            _exit(1);
+        if (written < 0)
+            fail("deck_host: write");
         data += written;
         len -= (size_t)written;
     }
@@ -82,7 +91,8 @@ static void port_waiting(void *ctx, bool waiting)
 static uint32_t now_ms(void)
 {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
+        fail("deck_host: clock_gettime");
     return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
@@ -90,12 +100,16 @@ static deck_device device;
 
 static void dispatch(uint8_t type, const uint8_t *body, size_t len)
 {
-    if (type == REC_SERIAL)
+    if (type == REC_SERIAL) {
         deck_device_rx(&device, body, len, now_ms());
-    else if (type == REC_KEY && len == 2)
+    } else if (type == REC_KEY && len == 2) {
         deck_device_key(&device, body[0], body[1]);
-    else if (type == REC_KNOB && len == 3)
+    } else if (type == REC_KNOB && len == 3) {
         deck_device_knob(&device, body[0], body[1], (int8_t)body[2]);
+    } else {
+        fprintf(stderr, "deck_host: bad record type 0x%02X length %zu\n", type, len);
+        exit(1);
+    }
 }
 
 int main(void)
@@ -108,16 +122,23 @@ int main(void)
     port_waiting(NULL, true);
     for (;;) {
         struct pollfd input = {STDIN_FILENO, POLLIN, 0};
-        if (poll(&input, 1, 50) > 0) {
+        int ready = poll(&input, 1, TICK_MS);
+        if (ready < 0)
+            fail("deck_host: poll");
+        if (ready > 0) {
             ssize_t got = read(STDIN_FILENO, buf + held, sizeof buf - held);
-            if (got <= 0)
+            if (got < 0)
+                fail("deck_host: read");
+            if (got == 0)
                 return 0;
             held += (size_t)got;
             size_t at = 0;
             while (held - at >= REC_HEADER) {
                 size_t len = deck_get16(buf + at + 1);
-                if (len > REC_MAX_BODY)
+                if (len > REC_MAX_BODY) {
+                    fprintf(stderr, "deck_host: record of %zu bytes exceeds %d\n", len, REC_MAX_BODY);
                     return 1;
+                }
                 if (held - at < REC_HEADER + len)
                     break;
                 dispatch(buf[at], buf + at + REC_HEADER, len);

@@ -1,10 +1,31 @@
-#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "buttons.h"
 #include "device.h"
 #include "encoder.h"
+
+static int failures;
+static const char *current_test;
+
+#define CHECK(condition)                                                                     \
+    do {                                                                                     \
+        if (!(condition)) {                                                                  \
+            failures++;                                                                      \
+            printf("  FAIL %s (%s:%d): %s\n", current_test, __FILE__, __LINE__, #condition); \
+        }                                                                                    \
+    } while (0)
+
+#define RUN(test)                       \
+    do {                                \
+        int before = failures;          \
+        current_test = #test;           \
+        test();                         \
+        printf("%s %s\n", failures == before ? "ok  " : "FAIL", #test); \
+    } while (0)
+
+#define BYTES(...) ((const uint8_t[]){__VA_ARGS__})
+#define COUNT(...) (sizeof(BYTES(__VA_ARGS__)))
 
 typedef struct {
     uint8_t tx[64];
@@ -24,7 +45,9 @@ typedef struct {
 static void mock_write(void *ctx, const uint8_t *data, size_t len)
 {
     mock *m = ctx;
-    assert(len <= sizeof m->tx);
+    CHECK(len <= sizeof m->tx);
+    if (len > sizeof m->tx)
+        return;
     memcpy(m->tx, data, len);
     m->tx_len = len;
     m->writes++;
@@ -81,29 +104,27 @@ static void send(uint8_t cmd, uint8_t seq, const void *payload, uint16_t len)
     deck_device_rx(&dev, frame, size, 0);
 }
 
-static void expect_tx(const uint8_t *bytes, size_t len)
+static bool tx_is(const uint8_t *bytes, size_t len)
 {
-    assert(m.tx_len == len && memcmp(m.tx, bytes, len) == 0);
+    return m.tx_len == len && memcmp(m.tx, bytes, len) == 0;
 }
 
-#define EXPECT_TX(...) expect_tx((const uint8_t[]){__VA_ARGS__}, sizeof((const uint8_t[]){__VA_ARGS__}))
-
-static void expect_reply(uint8_t cmd, uint8_t seq)
+static bool replied(uint8_t cmd, uint8_t seq)
 {
-    assert(m.tx[3] == cmd && m.tx[4] == seq);
+    return m.tx[3] == cmd && m.tx[4] == seq;
 }
 
-static void expect_nack(uint8_t seq, uint8_t code)
+static bool nacked(uint8_t seq, uint8_t code)
 {
-    expect_reply(DECK_NACK, seq);
-    assert(m.tx[5] == code);
+    return replied(DECK_NACK, seq) && m.tx[5] == code;
 }
 
 static void test_crc(void)
 {
     const uint8_t check[] = "123456789";
-    assert(deck_crc16(check, 9) == 0x29B1);
-    assert(deck_crc32(check, 9) == 0xCBF43926);
+    CHECK(deck_crc16(check, 9) == 0x29B1);
+    CHECK(deck_crc32(check, 9) == 0xCBF43926);
+    CHECK(deck_crc32(check, 0) == 0);
 }
 
 static void test_encode_matches_document(void)
@@ -111,78 +132,102 @@ static void test_encode_matches_document(void)
     uint8_t out[16];
     const uint8_t hello[] = {0xAA, 0x00, 0x00, 0x01, 0x01, 0xD0, 0xA7};
     const uint8_t brightness[] = {0xAA, 0x01, 0x00, 0x21, 0x05, 0x50, 0xAB, 0xAF};
-    assert(deck_encode(out, DECK_HELLO, 1, NULL, 0) == sizeof hello && memcmp(out, hello, sizeof hello) == 0);
-    assert(deck_encode(out, DECK_SET_BRIGHTNESS, 5, (const uint8_t[]){80}, 1) == sizeof brightness);
-    assert(memcmp(out, brightness, sizeof brightness) == 0);
+    CHECK(deck_encode(out, DECK_HELLO, 1, NULL, 0) == sizeof hello);
+    CHECK(memcmp(out, hello, sizeof hello) == 0);
+    CHECK(deck_encode(out, DECK_SET_BRIGHTNESS, 5, BYTES(80), 1) == sizeof brightness);
+    CHECK(memcmp(out, brightness, sizeof brightness) == 0);
 }
 
-static int seen;
-static deck_packet last;
-static uint8_t last_payload[8];
+static const uint8_t KEY_FRAME[] = {0xAA, 0x02, 0x00, 0x90, 0x07, 0x03, 0x01, 0x2D, 0x83};
 
-static void collect(void *ctx, const deck_packet *packet)
+static int feed(deck_parser *parser, const uint8_t *data, size_t len, uint32_t now_ms, deck_packet *last)
 {
-    (void)ctx;
-    seen++;
-    last = *packet;
-    memcpy(last_payload, packet->payload, packet->len);
+    int seen = 0;
+    while (len) {
+        size_t used = deck_parser_write(parser, data, len, now_ms);
+        data += used;
+        len -= used;
+        while (deck_parser_read(parser, last))
+            seen++;
+    }
+    return seen;
 }
 
 static void test_parser_resyncs(void)
 {
     static deck_parser parser;
-    const uint8_t key[] = {0xAA, 0x02, 0x00, 0x90, 0x07, 0x03, 0x01, 0x2D, 0x83};
+    deck_packet packet;
     const uint8_t noise[] = {0x00, 0xAA, 0xFF, 0xFF, 0x13, 0xAA, 0x02, 0x00};
-    uint8_t broken[sizeof key];
-    memcpy(broken, key, sizeof key);
+    uint8_t broken[sizeof KEY_FRAME];
+    memcpy(broken, KEY_FRAME, sizeof KEY_FRAME);
     broken[5] ^= 0x01;
+    memset(&parser, 0, sizeof parser);
 
-    seen = 0;
-    deck_parser_feed(&parser, noise, sizeof noise, 0, collect, NULL);
-    deck_parser_feed(&parser, broken, sizeof broken, 0, collect, NULL);
-    assert(seen == 0);
-    deck_parser_feed(&parser, key, 4, 0, collect, NULL);
-    deck_parser_feed(&parser, key + 4, sizeof key - 4, 50, collect, NULL);
-    assert(seen == 1 && last.cmd == DECK_KEY_EVENT && last.seq == 7 && last.len == 2);
-    assert(last_payload[0] == 3 && last_payload[1] == 1);
+    CHECK(feed(&parser, noise, sizeof noise, 0, &packet) == 0);
+    CHECK(feed(&parser, broken, sizeof broken, 0, &packet) == 0);
+    CHECK(feed(&parser, KEY_FRAME, 4, 0, &packet) == 0);
+    CHECK(deck_parser_write(&parser, KEY_FRAME + 4, sizeof KEY_FRAME - 4, 50) == sizeof KEY_FRAME - 4);
+    CHECK(deck_parser_read(&parser, &packet));
+    CHECK(packet.cmd == DECK_KEY_EVENT && packet.seq == 7 && packet.len == 2);
+    CHECK(packet.payload[0] == 3 && packet.payload[1] == 1);
+    CHECK(!deck_parser_read(&parser, &packet));
+}
 
-    deck_parser_feed(&parser, key, sizeof key, 60, collect, NULL);
-    deck_parser_feed(&parser, key, sizeof key, 60, collect, NULL);
-    assert(seen == 3);
+static void test_parser_reads_back_to_back_packets(void)
+{
+    static deck_parser parser;
+    deck_packet packet;
+    uint8_t stream[sizeof KEY_FRAME * 3];
+    for (int i = 0; i < 3; i++)
+        memcpy(stream + i * sizeof KEY_FRAME, KEY_FRAME, sizeof KEY_FRAME);
+    memset(&parser, 0, sizeof parser);
+    CHECK(feed(&parser, stream, sizeof stream, 0, &packet) == 3);
+}
+
+static void test_parser_handles_input_larger_than_buffer(void)
+{
+    static deck_parser parser;
+    static uint8_t stream[DECK_MAX_FRAME * 3];
+    deck_packet packet;
+    uint8_t payload[DECK_MAX_PAYLOAD];
+    memset(payload, 0xAA, sizeof payload);
+    memset(&parser, 0, sizeof parser);
+    size_t size = 0;
+    for (uint8_t seq = 0; seq < 3; seq++)
+        size += deck_encode(stream + size, DECK_ICON_DATA, seq, payload, sizeof payload);
+    CHECK(feed(&parser, stream, size, 0, &packet) == 3);
+    CHECK(packet.seq == 2 && packet.len == DECK_MAX_PAYLOAD);
 }
 
 static void test_parser_drops_stalled_packet(void)
 {
     static deck_parser parser;
-    const uint8_t key[] = {0xAA, 0x02, 0x00, 0x90, 0x07, 0x03, 0x01, 0x2D, 0x83};
-    seen = 0;
-    deck_parser_feed(&parser, key, 4, 0, collect, NULL);
-    deck_parser_feed(&parser, key + 4, sizeof key - 4, 101, collect, NULL);
-    assert(seen == 0);
-    deck_parser_feed(&parser, key, sizeof key, 102, collect, NULL);
-    assert(seen == 1);
+    deck_packet packet;
+    memset(&parser, 0, sizeof parser);
+    CHECK(feed(&parser, KEY_FRAME, 4, 0, &packet) == 0);
+    CHECK(feed(&parser, KEY_FRAME + 4, sizeof KEY_FRAME - 4, 101, &packet) == 0);
+    CHECK(feed(&parser, KEY_FRAME, sizeof KEY_FRAME, 102, &packet) == 1);
 }
 
 static void test_hello_returns_info(void)
 {
     start();
     send(DECK_HELLO, 1, NULL, 0);
-    expect_reply(DECK_INFO, 1);
-    assert(m.tx_len == DECK_OVERHEAD + DECK_INFO_BYTES);
-    const uint8_t info[] = {0, 0, 1, 0, 8, 2, 120, 0, 120, 0};
-    assert(memcmp(m.tx + 5, info, sizeof info) == 0);
-    assert(m.resets == 1 && !m.waiting);
+    CHECK(replied(DECK_INFO, 1));
+    CHECK(m.tx_len == DECK_OVERHEAD + DECK_INFO_BYTES);
+    CHECK(memcmp(m.tx + 5, BYTES(0, 0, 1, 0, 8, 2, 120, 0, 120, 0), DECK_INFO_BYTES) == 0);
+    CHECK(m.resets == 1 && !m.waiting);
 }
 
 static void test_duplicate_is_answered_without_running_again(void)
 {
     start();
-    send(DECK_SET_BRIGHTNESS, 5, (const uint8_t[]){80}, 1);
-    send(DECK_SET_BRIGHTNESS, 5, (const uint8_t[]){80}, 1);
-    assert(m.brightness == 80 && m.brightness_calls == 1 && m.writes == 2);
-    expect_reply(DECK_ACK, 5);
-    send(DECK_SET_BRIGHTNESS, 6, (const uint8_t[]){40}, 1);
-    assert(m.brightness == 40 && m.brightness_calls == 2);
+    send(DECK_SET_BRIGHTNESS, 5, BYTES(80), 1);
+    send(DECK_SET_BRIGHTNESS, 5, BYTES(80), 1);
+    CHECK(m.brightness == 80 && m.brightness_calls == 1 && m.writes == 2);
+    CHECK(replied(DECK_ACK, 5));
+    send(DECK_SET_BRIGHTNESS, 6, BYTES(40), 1);
+    CHECK(m.brightness == 40 && m.brightness_calls == 2);
 }
 
 static void test_hello_is_never_a_duplicate(void)
@@ -190,26 +235,26 @@ static void test_hello_is_never_a_duplicate(void)
     start();
     send(DECK_PING, 1, NULL, 0);
     send(DECK_HELLO, 1, NULL, 0);
-    expect_reply(DECK_INFO, 1);
+    CHECK(replied(DECK_INFO, 1));
     send(DECK_HELLO, 1, NULL, 0);
-    assert(m.resets == 2);
+    CHECK(m.resets == 2);
     send(DECK_PING, 1, NULL, 0);
-    expect_reply(DECK_ACK, 1);
+    CHECK(replied(DECK_ACK, 1));
 }
 
 static uint8_t send_icon(uint8_t key, uint32_t crc, uint8_t seq)
 {
-    uint8_t begin[9] = {key, DECK_ICON_BYTES & 0xFF, DECK_ICON_BYTES >> 8, 0, 0, (uint8_t)crc, (uint8_t)(crc >> 8), (uint8_t)(crc >> 16), (uint8_t)(crc >> 24)};
-    send(DECK_ICON_BEGIN, seq++, begin, sizeof begin);
-    expect_reply(DECK_ACK, (uint8_t)(seq - 1));
+    const uint8_t begin[9] = {key, DECK_ICON_BYTES & 0xFF, DECK_ICON_BYTES >> 8, 0, 0, (uint8_t)crc, (uint8_t)(crc >> 8), (uint8_t)(crc >> 16), (uint8_t)(crc >> 24)};
+    send(DECK_ICON_BEGIN, seq, begin, sizeof begin);
+    CHECK(replied(DECK_ACK, seq));
     for (uint32_t offset = 0; offset < DECK_ICON_BYTES; offset += 1016) {
         uint8_t chunk[DECK_MAX_PAYLOAD] = {(uint8_t)offset, (uint8_t)(offset >> 8), (uint8_t)(offset >> 16), 0};
         uint16_t count = DECK_ICON_BYTES - offset < 1016 ? (uint16_t)(DECK_ICON_BYTES - offset) : 1016;
         memcpy(chunk + 4, icon + offset, count);
-        send(DECK_ICON_DATA, seq++, chunk, (uint16_t)(count + 4));
-        expect_reply(DECK_ACK, (uint8_t)(seq - 1));
+        send(DECK_ICON_DATA, ++seq, chunk, (uint16_t)(count + 4));
+        CHECK(replied(DECK_ACK, seq));
     }
-    send(DECK_ICON_END, seq, &key, 1);
+    send(DECK_ICON_END, ++seq, &key, 1);
     return seq;
 }
 
@@ -221,51 +266,51 @@ static void test_icon_transfer(void)
     uint32_t crc = deck_crc32(icon, sizeof icon);
 
     uint8_t seq = send_icon(5, crc, 10);
-    expect_reply(DECK_ACK, seq);
-    assert(m.draws == 1 && m.drawn_key == 5 && m.first_pixel == 3);
+    CHECK(replied(DECK_ACK, seq));
+    CHECK(m.draws == 1 && m.drawn_key == 5 && m.first_pixel == 3);
 
     seq = send_icon(2, crc ^ 1, 100);
-    expect_nack(seq, DECK_ERR_ICON_CRC);
-    assert(m.draws == 1);
+    CHECK(nacked(seq, DECK_ERR_ICON_CRC));
+    CHECK(m.draws == 1);
 }
 
 static void test_errors(void)
 {
     start();
     send(0x7F, 1, NULL, 0);
-    expect_nack(1, DECK_ERR_UNKNOWN_CMD);
-    send(DECK_SET_BRIGHTNESS, 2, (const uint8_t[]){101}, 1);
-    expect_nack(2, DECK_ERR_FORMAT);
-    send(DECK_KNOB_VALUE, 3, (const uint8_t[]){2, 50}, 2);
-    expect_nack(3, DECK_ERR_RANGE);
-    send(DECK_KNOB_VALUE, 4, (const uint8_t[]){1, DECK_KNOB_HIDE}, 2);
-    expect_reply(DECK_ACK, 4);
-    assert(m.knob == 1 && m.knob_value == DECK_KNOB_HIDE);
-    send(DECK_ICON_DATA, 5, (const uint8_t[]){0, 0, 0, 0, 1}, 5);
-    expect_nack(5, DECK_ERR_ICON_ORDER);
-    send(DECK_ICON_BEGIN, 6, (const uint8_t[]){8, 0x80, 0x70, 0, 0, 0, 0, 0, 0}, 9);
-    expect_nack(6, DECK_ERR_RANGE);
-    send(DECK_ICON_BEGIN, 7, (const uint8_t[]){0, 0x80, 0x70, 0, 0, 0, 0, 0, 0}, 9);
-    expect_reply(DECK_ACK, 7);
-    send(DECK_ICON_DATA, 8, (const uint8_t[]){4, 0, 0, 0, 1}, 5);
-    expect_nack(8, DECK_ERR_ICON_ORDER);
-    send(DECK_ICON_END, 9, (const uint8_t[]){0}, 1);
-    expect_nack(9, DECK_ERR_ICON_CRC);
-    assert(m.draws == 0);
+    CHECK(nacked(1, DECK_ERR_UNKNOWN_CMD));
+    send(DECK_SET_BRIGHTNESS, 2, BYTES(101), 1);
+    CHECK(nacked(2, DECK_ERR_FORMAT));
+    send(DECK_KNOB_VALUE, 3, BYTES(2, 50), 2);
+    CHECK(nacked(3, DECK_ERR_RANGE));
+    send(DECK_KNOB_VALUE, 4, BYTES(1, DECK_KNOB_HIDE), 2);
+    CHECK(replied(DECK_ACK, 4));
+    CHECK(m.knob == 1 && m.knob_value == DECK_KNOB_HIDE);
+    send(DECK_ICON_DATA, 5, BYTES(0, 0, 0, 0, 1), 5);
+    CHECK(nacked(5, DECK_ERR_ICON_ORDER));
+    send(DECK_ICON_BEGIN, 6, BYTES(8, 0x80, 0x70, 0, 0, 0, 0, 0, 0), 9);
+    CHECK(nacked(6, DECK_ERR_RANGE));
+    send(DECK_ICON_BEGIN, 7, BYTES(0, 0x80, 0x70, 0, 0, 0, 0, 0, 0), 9);
+    CHECK(replied(DECK_ACK, 7));
+    send(DECK_ICON_DATA, 8, BYTES(4, 0, 0, 0, 1), 5);
+    CHECK(nacked(8, DECK_ERR_ICON_ORDER));
+    send(DECK_ICON_END, 9, BYTES(0), 1);
+    CHECK(nacked(9, DECK_ERR_ICON_CRC));
+    CHECK(m.draws == 0);
 }
 
 static void test_waiting_screen(void)
 {
     start();
     deck_device_tick(&dev, 5000);
-    assert(m.waiting);
+    CHECK(m.waiting);
     uint8_t frame[DECK_OVERHEAD];
     deck_device_rx(&dev, frame, deck_encode(frame, DECK_PING, 1, NULL, 0), 5000);
-    assert(!m.waiting);
+    CHECK(!m.waiting);
     deck_device_tick(&dev, 8000);
-    assert(!m.waiting);
+    CHECK(!m.waiting);
     deck_device_tick(&dev, 8001);
-    assert(m.waiting);
+    CHECK(m.waiting);
 }
 
 static void test_events_match_document(void)
@@ -273,9 +318,9 @@ static void test_events_match_document(void)
     start();
     dev.seq = 6;
     deck_device_key(&dev, 3, true);
-    EXPECT_TX(0xAA, 0x02, 0x00, 0x90, 0x07, 0x03, 0x01, 0x2D, 0x83);
+    CHECK(tx_is(KEY_FRAME, sizeof KEY_FRAME));
     deck_device_knob(&dev, 0, DECK_KNOB_ROTATE, -2);
-    EXPECT_TX(0xAA, 0x03, 0x00, 0x91, 0x08, 0x00, 0x00, 0xFE, 0x85, 0x2E);
+    CHECK(tx_is(BYTES(0xAA, 0x03, 0x00, 0x91, 0x08, 0x00, 0x00, 0xFE, 0x85, 0x2E), 10));
 }
 
 static int changes;
@@ -293,66 +338,82 @@ static void on_button(void *ctx, uint8_t index, bool down)
 static void test_buttons_ignore_bounce(void)
 {
     static deck_buttons buttons;
+    memset(&buttons, 0, sizeof buttons);
     changes = 0;
     const uint16_t bounce[] = {0x08, 0x00, 0x08, 0x00, 0x08};
     for (uint32_t ms = 0; ms < 5; ms++)
         deck_buttons_update(&buttons, bounce[ms], ms, on_button, NULL);
     for (uint32_t ms = 5; ms < 14; ms++)
         deck_buttons_update(&buttons, 0x08, ms, on_button, NULL);
-    assert(changes == 0);
+    CHECK(changes == 0);
     deck_buttons_update(&buttons, 0x08, 14, on_button, NULL);
-    assert(changes == 1 && last_index == 3 && last_down);
+    CHECK(changes == 1 && last_index == 3 && last_down);
     deck_buttons_update(&buttons, 0x08, 500, on_button, NULL);
-    assert(changes == 1);
+    CHECK(changes == 1);
 
     deck_buttons_update(&buttons, 0x00, 600, on_button, NULL);
     deck_buttons_update(&buttons, 0x08, 605, on_button, NULL);
     deck_buttons_update(&buttons, 0x00, 606, on_button, NULL);
     deck_buttons_update(&buttons, 0x00, 615, on_button, NULL);
-    assert(changes == 1);
+    CHECK(changes == 1);
     deck_buttons_update(&buttons, 0x00, 616, on_button, NULL);
-    assert(changes == 2 && last_index == 3 && !last_down);
+    CHECK(changes == 2 && last_index == 3 && !last_down);
 }
 
 static void test_buttons_are_independent(void)
 {
     static deck_buttons buttons;
+    memset(&buttons, 0, sizeof buttons);
     changes = 0;
     deck_buttons_update(&buttons, 0x201, 0, on_button, NULL);
     deck_buttons_update(&buttons, 0x201, 10, on_button, NULL);
-    assert(changes == 2 && last_index == 9 && last_down);
+    CHECK(changes == 2 && last_index == 9 && last_down);
     deck_buttons_update(&buttons, 0x200, 20, on_button, NULL);
     deck_buttons_update(&buttons, 0x200, 30, on_button, NULL);
-    assert(changes == 3 && last_index == 0 && !last_down);
+    CHECK(changes == 3 && last_index == 0 && !last_down);
 }
 
-static void turn(deck_encoder *encoder, const uint8_t *states, size_t count)
+static void test_buttons_survive_timer_wraparound(void)
+{
+    static deck_buttons buttons;
+    memset(&buttons, 0, sizeof buttons);
+    changes = 0;
+    deck_buttons_update(&buttons, 0x01, 0xFFFFFFFC, on_button, NULL);
+    deck_buttons_update(&buttons, 0x01, 0x00000005, on_button, NULL);
+    CHECK(changes == 0);
+    deck_buttons_update(&buttons, 0x01, 0x00000006, on_button, NULL);
+    CHECK(changes == 1);
+}
+
+static void turn(deck_encoder *encoder, const uint8_t *ab, size_t count)
 {
     for (size_t i = 0; i < count; i++)
-        deck_encoder_update(encoder, states[i] >> 1, states[i] & 1);
+        deck_encoder_update(encoder, ab[i] >> 1, ab[i] & 1);
 }
+
+#define TURN(encoder, ...) turn(encoder, BYTES(__VA_ARGS__), COUNT(__VA_ARGS__))
 
 static void test_encoder_counts_detents(void)
 {
     deck_encoder encoder;
     deck_encoder_init(&encoder, 0, 0);
-    turn(&encoder, (const uint8_t[]){2, 3, 1, 0, 2, 3}, 6);
-    assert(deck_encoder_take(&encoder) == 3);
-    assert(deck_encoder_take(&encoder) == 0);
-    turn(&encoder, (const uint8_t[]){2, 0, 1, 3}, 4);
-    assert(deck_encoder_take(&encoder) == -2);
+    TURN(&encoder, 2, 3, 1, 0, 2, 3);
+    CHECK(deck_encoder_take(&encoder) == 3);
+    CHECK(deck_encoder_take(&encoder) == 0);
+    TURN(&encoder, 2, 0, 1, 3);
+    CHECK(deck_encoder_take(&encoder) == -2);
 }
 
 static void test_encoder_ignores_bounce_and_glitches(void)
 {
     deck_encoder encoder;
     deck_encoder_init(&encoder, 0, 0);
-    turn(&encoder, (const uint8_t[]){2, 0, 2, 0, 1, 0}, 6);
-    assert(deck_encoder_take(&encoder) == 0);
-    turn(&encoder, (const uint8_t[]){2, 3, 2, 3, 2, 3}, 6);
-    assert(deck_encoder_take(&encoder) == 1);
-    turn(&encoder, (const uint8_t[]){0, 3, 1, 0}, 4);
-    assert(deck_encoder_take(&encoder) == 1);
+    TURN(&encoder, 2, 0, 2, 0, 1, 0);
+    CHECK(deck_encoder_take(&encoder) == 0);
+    TURN(&encoder, 2, 3, 2, 3, 2, 3);
+    CHECK(deck_encoder_take(&encoder) == 1);
+    TURN(&encoder, 0, 3, 1, 0);
+    CHECK(deck_encoder_take(&encoder) == 1);
 }
 
 static void test_encoder_take_is_clamped(void)
@@ -360,29 +421,32 @@ static void test_encoder_take_is_clamped(void)
     deck_encoder encoder;
     deck_encoder_init(&encoder, 0, 0);
     for (int i = 0; i < 100; i++)
-        turn(&encoder, (const uint8_t[]){2, 3, 1, 0}, 4);
-    assert(deck_encoder_take(&encoder) == 127);
-    assert(deck_encoder_take(&encoder) == 73);
+        TURN(&encoder, 2, 3, 1, 0);
+    CHECK(deck_encoder_take(&encoder) == 127);
+    CHECK(deck_encoder_take(&encoder) == 73);
 }
 
 int main(void)
 {
-    test_buttons_ignore_bounce();
-    test_buttons_are_independent();
-    test_encoder_counts_detents();
-    test_encoder_ignores_bounce_and_glitches();
-    test_encoder_take_is_clamped();
-    test_crc();
-    test_encode_matches_document();
-    test_parser_resyncs();
-    test_parser_drops_stalled_packet();
-    test_hello_returns_info();
-    test_duplicate_is_answered_without_running_again();
-    test_hello_is_never_a_duplicate();
-    test_icon_transfer();
-    test_errors();
-    test_waiting_screen();
-    test_events_match_document();
-    puts("ok");
-    return 0;
+    RUN(test_crc);
+    RUN(test_encode_matches_document);
+    RUN(test_parser_resyncs);
+    RUN(test_parser_reads_back_to_back_packets);
+    RUN(test_parser_handles_input_larger_than_buffer);
+    RUN(test_parser_drops_stalled_packet);
+    RUN(test_hello_returns_info);
+    RUN(test_duplicate_is_answered_without_running_again);
+    RUN(test_hello_is_never_a_duplicate);
+    RUN(test_icon_transfer);
+    RUN(test_errors);
+    RUN(test_waiting_screen);
+    RUN(test_events_match_document);
+    RUN(test_buttons_ignore_bounce);
+    RUN(test_buttons_are_independent);
+    RUN(test_buttons_survive_timer_wraparound);
+    RUN(test_encoder_counts_detents);
+    RUN(test_encoder_ignores_bounce_and_glitches);
+    RUN(test_encoder_take_is_clamped);
+    printf("%s\n", failures ? "FAILED" : "all passed");
+    return failures != 0;
 }

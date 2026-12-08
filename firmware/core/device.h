@@ -29,7 +29,6 @@ typedef struct {
 typedef struct {
     deck_port port;
     deck_parser parser;
-    uint32_t now_ms;
     uint32_t last_rx_ms;
     bool waiting;
     uint8_t seq;

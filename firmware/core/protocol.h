@@ -1,6 +1,7 @@
 #ifndef DECK_PROTOCOL_H
 #define DECK_PROTOCOL_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -48,18 +49,19 @@ typedef struct {
     const uint8_t *payload;
 } deck_packet;
 
-typedef void (*deck_packet_fn)(void *ctx, const deck_packet *packet);
-
 typedef struct {
     uint8_t buf[DECK_MAX_FRAME];
     uint16_t len;
+    uint16_t handed_out;
     uint32_t last_ms;
 } deck_parser;
 
 uint16_t deck_crc16(const uint8_t *data, size_t len);
 uint32_t deck_crc32(const uint8_t *data, size_t len);
 size_t deck_encode(uint8_t *out, uint8_t cmd, uint8_t seq, const uint8_t *payload, uint16_t len);
-void deck_parser_feed(deck_parser *parser, const uint8_t *data, size_t len, uint32_t now_ms, deck_packet_fn on_packet, void *ctx);
+
+size_t deck_parser_write(deck_parser *parser, const uint8_t *data, size_t len, uint32_t now_ms);
+bool deck_parser_read(deck_parser *parser, deck_packet *packet);
 
 static inline uint16_t deck_get16(const uint8_t *p)
 {

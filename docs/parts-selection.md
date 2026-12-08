@@ -106,7 +106,13 @@ ST7796과 ILI9488 비교 (SPI):
 | Bourns PEC11R | 18칸/18펄스, 24칸/24 또는 12펄스, 12칸/12 또는 24펄스, 칸 없음 | Bourns 데이터시트 |
 | 범용 EC11 | 20칸/20펄스로 판매되는 것이 흔하다(판매 설명 기준) | [Handsontec](https://handsontec.com/index.php/product/ec11-rotary-encoder-with-push-button-switch/) (검색 결과 요약으로만 확인) |
 
-한 칸당 펄스 수가 부품마다 다르다(ALPS는 한 칸에 반 주기, Bourns 24/24는 한 칸에 한 주기). 펌웨어 `encoders` 모듈에 "한 칸당 에지 수"(2 또는 4) 설정을 둔다.
+한 칸당 펄스 수가 부품마다 다르다(ALPS는 한 칸에 반 주기, Bourns 24/24는 한 칸에 한 주기). 펌웨어 `encoder` 모듈에 "한 칸당 A 에지 수"(`DECK_ENCODER_A_EDGES_PER_DETENT`, 1 또는 2) 설정을 둔다.
+
+쉬는 자리의 신호: ALPS는 제품에 따라 쉬는 자리에서 A, B를 모두 보장하거나 A만 보장한다고 적는다. EC11E15244G1의 출력 파형 그림에서는 쉬는 자리가 A 신호의 OFF 구간과 ON 구간 가운데에 있고, B의 에지는 쉬는 자리 가까이에 있다. 그래서 펌웨어는 A가 바뀌는 순간에만 B를 읽어 방향을 정하고, 쉬는 자리에서의 B 값은 쓰지 않는다. 그림을 눈으로 읽은 것이므로 회전 방향과 함께 실물로 확인한다.
+
+떨림: EC11E15244G1은 R = 5kΩ에서 채터링 최대 3ms, 바운스 최대 2ms다.
+
+출처: [EC11E15244G1 제품 페이지](https://tech.alpsalpine.com/e/products/detail/EC11E15244G1/)의 Output Wave, Sliding Noise, Cautions 항목.
 
 그 밖의 값:
 

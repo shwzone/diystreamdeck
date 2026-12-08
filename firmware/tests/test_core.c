@@ -2,7 +2,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "buttons.h"
 #include "device.h"
+#include "encoder.h"
 
 typedef struct {
     uint8_t tx[64];
@@ -276,8 +278,100 @@ static void test_events_match_document(void)
     EXPECT_TX(0xAA, 0x03, 0x00, 0x91, 0x08, 0x00, 0x00, 0xFE, 0x85, 0x2E);
 }
 
+static int changes;
+static int last_index;
+static bool last_down;
+
+static void on_button(void *ctx, uint8_t index, bool down)
+{
+    (void)ctx;
+    changes++;
+    last_index = index;
+    last_down = down;
+}
+
+static void test_buttons_ignore_bounce(void)
+{
+    static deck_buttons buttons;
+    changes = 0;
+    const uint16_t bounce[] = {0x08, 0x00, 0x08, 0x00, 0x08};
+    for (uint32_t ms = 0; ms < 5; ms++)
+        deck_buttons_update(&buttons, bounce[ms], ms, on_button, NULL);
+    for (uint32_t ms = 5; ms < 14; ms++)
+        deck_buttons_update(&buttons, 0x08, ms, on_button, NULL);
+    assert(changes == 0);
+    deck_buttons_update(&buttons, 0x08, 14, on_button, NULL);
+    assert(changes == 1 && last_index == 3 && last_down);
+    deck_buttons_update(&buttons, 0x08, 500, on_button, NULL);
+    assert(changes == 1);
+
+    deck_buttons_update(&buttons, 0x00, 600, on_button, NULL);
+    deck_buttons_update(&buttons, 0x08, 605, on_button, NULL);
+    deck_buttons_update(&buttons, 0x00, 606, on_button, NULL);
+    deck_buttons_update(&buttons, 0x00, 615, on_button, NULL);
+    assert(changes == 1);
+    deck_buttons_update(&buttons, 0x00, 616, on_button, NULL);
+    assert(changes == 2 && last_index == 3 && !last_down);
+}
+
+static void test_buttons_are_independent(void)
+{
+    static deck_buttons buttons;
+    changes = 0;
+    deck_buttons_update(&buttons, 0x201, 0, on_button, NULL);
+    deck_buttons_update(&buttons, 0x201, 10, on_button, NULL);
+    assert(changes == 2 && last_index == 9 && last_down);
+    deck_buttons_update(&buttons, 0x200, 20, on_button, NULL);
+    deck_buttons_update(&buttons, 0x200, 30, on_button, NULL);
+    assert(changes == 3 && last_index == 0 && !last_down);
+}
+
+static void turn(deck_encoder *encoder, const uint8_t *states, size_t count)
+{
+    for (size_t i = 0; i < count; i++)
+        deck_encoder_update(encoder, states[i] >> 1, states[i] & 1);
+}
+
+static void test_encoder_counts_detents(void)
+{
+    deck_encoder encoder;
+    deck_encoder_init(&encoder, 0, 0);
+    turn(&encoder, (const uint8_t[]){2, 3, 1, 0, 2, 3}, 6);
+    assert(deck_encoder_take(&encoder) == 3);
+    assert(deck_encoder_take(&encoder) == 0);
+    turn(&encoder, (const uint8_t[]){2, 0, 1, 3}, 4);
+    assert(deck_encoder_take(&encoder) == -2);
+}
+
+static void test_encoder_ignores_bounce_and_glitches(void)
+{
+    deck_encoder encoder;
+    deck_encoder_init(&encoder, 0, 0);
+    turn(&encoder, (const uint8_t[]){2, 0, 2, 0, 1, 0}, 6);
+    assert(deck_encoder_take(&encoder) == 0);
+    turn(&encoder, (const uint8_t[]){2, 3, 2, 3, 2, 3}, 6);
+    assert(deck_encoder_take(&encoder) == 1);
+    turn(&encoder, (const uint8_t[]){0, 3, 1, 0}, 4);
+    assert(deck_encoder_take(&encoder) == 1);
+}
+
+static void test_encoder_take_is_clamped(void)
+{
+    deck_encoder encoder;
+    deck_encoder_init(&encoder, 0, 0);
+    for (int i = 0; i < 100; i++)
+        turn(&encoder, (const uint8_t[]){2, 3, 1, 0}, 4);
+    assert(deck_encoder_take(&encoder) == 127);
+    assert(deck_encoder_take(&encoder) == 73);
+}
+
 int main(void)
 {
+    test_buttons_ignore_bounce();
+    test_buttons_are_independent();
+    test_encoder_counts_detents();
+    test_encoder_ignores_bounce_and_glitches();
+    test_encoder_take_is_clamped();
     test_crc();
     test_encode_matches_document();
     test_parser_resyncs();

@@ -1,5 +1,5 @@
 CFLAGS = -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -Icore
-CORE = core/protocol.c core/device.c core/protocol.h core/device.h
+CORE = $(wildcard core/*.c core/*.h)
 
 all: test build/deck_host
 

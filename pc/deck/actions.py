@@ -1,9 +1,11 @@
 import ctypes
 import os
+import queue
 import re
 import shlex
 import subprocess
-import time
+import threading
+import traceback
 
 from pynput.keyboard import Controller as Keyboard
 from pynput.keyboard import Key, KeyCode
@@ -71,6 +73,38 @@ def format_macro(steps: list[dict]) -> str:
     return "\n".join(f"{kind} {value}" for step in steps for kind, value in step.items())
 
 
+class MacroRunner:
+    def __init__(self):
+        self._queue = queue.Queue()
+        self._stopped = threading.Event()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def submit(self, steps: list[dict]) -> None:
+        self._queue.put(steps)
+
+    def stop(self) -> None:
+        self._stopped.set()
+        self._queue.put(None)
+
+    def _loop(self) -> None:
+        while (steps := self._queue.get()) is not None:
+            try:
+                self._play(steps)
+            except Exception:
+                traceback.print_exc()
+
+    def _play(self, steps: list[dict]) -> None:
+        for step in steps:
+            if self._stopped.is_set():
+                return
+            if "delay" in step:
+                self._stopped.wait(step["delay"] / 1000)
+            elif "keys" in step:
+                hotkey(step["keys"])
+            elif "text" in step:
+                _keyboard.type(step["text"])
+
+
 def run(action: dict | None, app) -> None:
     if not action:
         return
@@ -87,14 +121,7 @@ def run(action: dict | None, app) -> None:
     elif kind == "text":
         _keyboard.type(action["text"])
     elif kind == "macro":
-        # ponytail: 매크로가 도는 동안 다른 키 이벤트가 밀린다. 길어지면 별도 스레드로 옮긴다.
-        for step in action["steps"]:
-            if "delay" in step:
-                time.sleep(step["delay"] / 1000)
-            elif "keys" in step:
-                hotkey(step["keys"])
-            elif "text" in step:
-                _keyboard.type(step["text"])
+        app.macros.submit(action["steps"])
     elif kind == "media":
         if action["key"] == "lock":
             _user32.LockWorkStation()

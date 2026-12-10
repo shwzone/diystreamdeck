@@ -3,6 +3,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from pynput.keyboard import Key
 
@@ -73,6 +74,37 @@ class AppTest(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.app.cfg["current"] == 1))
         self.device.knob_press(1, True)
         self.assertTrue(wait_for(lambda: self.app.cfg["current"] == 0))
+
+    def test_keys_work_while_macro_waits(self):
+        with mock.patch.object(actions, "hotkey") as pressed:
+            self.app.inbox.put(("run", {"type": "macro", "steps": [{"delay": 3000}, {"keys": "ctrl+a"}]}))
+            self.device.key(0, True)
+            self.assertTrue(wait_for(lambda: self.app.cfg["current"] == 1, timeout=1.5))
+            pressed.assert_not_called()
+
+    def test_macros_run_one_after_another(self):
+        with mock.patch.object(actions, "hotkey") as pressed:
+            first = {"type": "macro", "steps": [{"keys": "a"}, {"delay": 150}, {"keys": "b"}]}
+            second = {"type": "macro", "steps": [{"keys": "c"}]}
+            self.app.inbox.put(("run", first))
+            self.app.inbox.put(("run", second))
+            self.assertTrue(wait_for(lambda: pressed.call_count == 3))
+            self.assertEqual([call.args[0] for call in pressed.call_args_list], ["a", "b", "c"])
+
+    def test_broken_macro_step_does_not_stop_later_macros(self):
+        with mock.patch.object(actions, "hotkey", side_effect=[ValueError("모르는 키"), None]) as pressed:
+            with mock.patch.object(actions.traceback, "print_exc"):
+                self.app.inbox.put(("run", {"type": "macro", "steps": [{"keys": "nope"}]}))
+                self.app.inbox.put(("run", {"type": "macro", "steps": [{"keys": "a"}]}))
+                self.assertTrue(wait_for(lambda: pressed.call_count == 2))
+
+    def test_stop_cancels_waiting_macro(self):
+        with mock.patch.object(actions, "hotkey") as pressed:
+            self.app.inbox.put(("run", {"type": "macro", "steps": [{"delay": 300}, {"keys": "a"}]}))
+            time.sleep(0.1)
+            self.app.macros.stop()
+            time.sleep(0.5)
+            pressed.assert_not_called()
 
     def test_reconnects_after_device_goes_silent(self):
         device_end = self.device._transport

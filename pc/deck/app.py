@@ -23,6 +23,7 @@ class App:
                 if key["icon"] and Path(key["icon"]).parent == self.icon_dir:
                     key["icon"] = Path(key["icon"]).name
         self.inbox = queue.Queue()
+        self.macros = actions.MacroRunner()
         self.status = "연결 대기"
         self.info = None
         self.knob_values = [None] * config.KNOBS
@@ -42,6 +43,7 @@ class App:
     def stop(self) -> None:
         self._running = False
         self.inbox.put(("stop",))
+        self.macros.stop()
 
     @property
     def online(self) -> bool:

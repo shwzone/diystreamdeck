@@ -1,5 +1,7 @@
 # DIY Stream Deck
 
+[![test](https://github.com/shwzone/diystreamdeck/actions/workflows/test.yml/badge.svg)](https://github.com/shwzone/diystreamdeck/actions/workflows/test.yml)
+
 화면 한 장 위에 투명 물리 키 8개와 노브 2개를 올린 매크로 컨트롤러. 키마다 아이콘을 띄우고, 누르면 PC에서 프로그램 실행, 단축키, 매크로를 수행한다.
 
 - 기기: ESP32-S3 + 3.5인치 LCD(480×320) + 키 8개 + 로터리 인코더 2개

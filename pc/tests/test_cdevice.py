@@ -14,7 +14,7 @@ def host_runs() -> bool:
         probe = subprocess.run(host_command(), input=b"", capture_output=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return probe.stdout[:1] == b"W"
+    return probe.returncode == 0 and probe.stdout == b"W\x01\x00\x01"
 
 
 class NeedsHost:
@@ -39,6 +39,11 @@ class CDeviceStartTest(unittest.TestCase):
     def test_host_that_exits_is_reported(self):
         with self.assertRaises(RuntimeError):
             CDevice(pipe()[1], command=[sys.executable, "-c", ""])
+
+    def test_program_that_is_not_the_host_is_reported(self):
+        script = "import sys; sys.stdout.buffer.write('Windows Subsystem'.encode('utf-16-le'))"
+        with self.assertRaises(RuntimeError):
+            CDevice(pipe()[1], command=[sys.executable, "-c", script])
 
 
 if __name__ == "__main__":

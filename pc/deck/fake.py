@@ -20,6 +20,7 @@ IDLE_TIMEOUT = 3.0
 FIRMWARE = (0, 1, 0)
 HOST_START_TIMEOUT = 20.0
 HOST_RECORD_MAX = 1024
+HOST_FIRST_RECORD = ("W", b"\x01")
 
 
 class DeviceView:
@@ -183,6 +184,7 @@ class CDevice(DeviceView):
         self._tx_lock = threading.Lock()
         self._running = True
         self._started = threading.Event()
+        self._healthy = False
         self._proc = subprocess.Popen(
             command or host_command(),
             stdin=subprocess.PIPE,
@@ -190,20 +192,26 @@ class CDevice(DeviceView):
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         threading.Thread(target=self._pump_out, daemon=True).start()
-        if not self._started.wait(HOST_START_TIMEOUT) or self._proc.poll() is not None:
+        if not self._started.wait(HOST_START_TIMEOUT) or not self._healthy:
             self._proc.kill()
-            self._proc.stdin.close()
+            self._close_stdin()
             raise RuntimeError("C 기기를 시작하지 못했다. firmware 폴더에서 make를 먼저 돌린다")
         threading.Thread(target=self._pump_in, daemon=True).start()
 
     def stop(self) -> None:
         self._running = False
-        with self._tx_lock:
-            self._proc.stdin.close()
+        self._close_stdin()
         try:
             self._proc.wait(5)
         except subprocess.TimeoutExpired:
             self._proc.kill()
+
+    def _close_stdin(self) -> None:
+        with self._tx_lock:
+            try:
+                self._proc.stdin.close()
+            except OSError:
+                pass
 
     def _record(self) -> tuple[str, bytes] | None:
         header = self._proc.stdout.read(3)
@@ -229,12 +237,14 @@ class CDevice(DeviceView):
                 self._send(b"D", data[start : start + HOST_RECORD_MAX])
 
     def _pump_out(self) -> None:
-        while record := self._record():
+        record = self._record()
+        self._healthy = record == HOST_FIRST_RECORD
+        self._started.set()
+        while self._healthy and record:
             self._apply(*record)
-            self._started.set()
+            record = self._record()
         self._proc.stdout.close()
         self._proc.wait()
-        self._started.set()
 
     def _apply(self, kind: str, body: bytes) -> None:
         if kind == "D":

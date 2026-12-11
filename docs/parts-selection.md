@@ -37,7 +37,7 @@
 | GPIO47 | 1.8V Octal 모듈에서는 SPICLK_P/N(47, 48)이 1.8V 영역이다. 보드를 바꿔도 안전하도록 비운다 | [하드웨어 설계 가이드](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/schematic-checklist.html) |
 | GPIO43, 44 | UART0 콘솔. 디버그 로그용으로 남긴다(선택) | 사용 설명서 v1.1 |
 
-쓸 수 있는 핀은 GPIO1, 2, 4~18, 21, 39~42로 22개다. 필요한 20개가 들어간다. 화면 SPI는 FSPI 기본 핀(CS=10, MOSI=11, SCK=12, MISO=13)에 둔다. 이 배정은 J1 표의 FSPICS0/FSPID/FSPICLK/FSPIQ 표기에 근거한다. GPIO1~14, 17, 18은 전원 인가 때 약 60µs 글리치가 있으나 키 입력과 SPI에는 영향이 없다. 백라이트 PWM 핀은 글리치 목록에 없는 GPIO21 또는 39~42에 둔다.
+쓸 수 있는 핀은 GPIO1, 2, 4~18, 21, 39~42로 22개다. 21개를 쓴다. 핀별 배정은 [design.md](design.md) 4장에 있다. 화면 SPI는 FSPI 기본 핀(CS=10, MOSI=11, SCK=12, MISO=13)에 둔다. 이 배정은 J1 표의 FSPICS0/FSPID/FSPICLK/FSPIQ 표기에 근거한다. GPIO1~14, 17, 18은 전원 인가 때 약 60µs 글리치가 있으나 키 입력과 SPI에는 영향이 없다. 백라이트 PWM 핀은 글리치 목록에 없는 GPIO21 또는 39~42에 둔다.
 
 DevKitC-1 핀 배열이 사실상 표준인가: 공식 보드의 핀 순서는 문서로 고정되어 있고, 호환 보드는 "DevKitC-1 호환"으로 판매된다. 다만 호환 보드의 열 간격(22.86mm인지 25.4mm인지)과 폭은 판매 페이지를 읽지 못해 확인하지 못했다. YD-ESP32-S3는 한 정리 사이트에 63.5 × 28mm로 적혀 있어 공식 보드(25.40mm 폭)보다 넓다. 대비책은 3장에 적는다.
 

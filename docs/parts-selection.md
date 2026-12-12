@@ -29,7 +29,7 @@
 
 | 핀 | 이유 | 출처 |
 |---|---|---|
-| GPIO0, 3, 45, 46 | 스트래핑 핀. GPIO0과 46은 부트 모드, 45는 VDD_SPI 전압을 정한다 | [하드웨어 설계 가이드](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/schematic-checklist.html) |
+| GPIO0, 3, 45, 46 | 스트래핑 핀. GPIO0과 46은 부트 모드, 45는 VDD_SPI 전압, 3은 JTAG 신호원을 정한다 | [ESP32-S3 데이터시트 v2.2](https://documentation.espressif.com/esp32-s3_datasheet_en.pdf) 3장, [하드웨어 설계 가이드](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/schematic-checklist.html) |
 | GPIO19, 20 | USB D-, D+. 이 기기의 유일한 통신선이다 | [사용 설명서 v1.1](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/user_guide_v1.1.html) |
 | GPIO35, 36, 37 | Octal 플래시/PSRAM 모듈(R8 계열)에서 내부 통신에 쓰여 외부 사용 불가 | 같은 문서, [GPIO API 문서](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/gpio.html) |
 | GPIO26~32 | 플래시/PSRAM용. 헤더에 나오지 않는다 | [GPIO API 문서](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/gpio.html) |
@@ -52,6 +52,9 @@ ST7796과 ILI9488 비교 (SPI):
 | 항목 | ST7796 | ILI9488 | 출처 |
 |---|---|---|---|
 | SPI 픽셀 형식 | 16비트 RGB565 가능 (픽셀당 2바이트) | SPI에서는 픽셀당 3바이트로 보내야 한다 | [LovyanGFX Panel_ST7796](https://raw.githubusercontent.com/lovyan03/LovyanGFX/master/src/lgfx/v1/panel/Panel_ST7796.hpp), [Panel_ILI948x](https://raw.githubusercontent.com/lovyan03/LovyanGFX/master/src/lgfx/v1/panel/Panel_ILI948x.hpp), [esp_lcd_ili9488](https://components.espressif.com/components/atanisoft/esp_lcd_ili9488) |
+| SPI 쓰기 클록 주기 최소 | 66ns (15.1MHz, 계산값) | 50ns (20MHz, 계산값) | [ST7796S 데이터시트 V1.0](https://www.displayfuture.com/Display/datasheet/controller/ST7796s.pdf) 7.4.3절, [ILI9488 데이터시트](https://focuslcds.com/content/ILI9488.pdf) 17.4.3절 |
+| SPI 읽기 클록 주기 최소 | 150ns (6.6MHz, 계산값) | 150ns (6.6MHz, 계산값) | 위와 같다 |
+| ID 읽기 (RDID4, D3h) | 00h, 77h, 96h | 00h, 94h, 88h | ST7796S 9.3.17절, ILI9488 5.3.30절 |
 | 120×120 아이콘 한 장 | 28,800바이트 | 43,200바이트 (1.5배, 계산값) | 위 근거에서 계산 |
 | esp_lcd 드라이버 | `espressif/esp_lcd_st7796` (Espressif 공식, SPI/I80/MIPI) | `atanisoft/esp_lcd_ili9488` (개인 저장소). 16비트 데이터를 드라이버가 18비트로 변환한다 | [esp_lcd_st7796](https://components.espressif.com/components/espressif/esp_lcd_st7796), [esp_lcd_ili9488](https://components.espressif.com/components/atanisoft/esp_lcd_ili9488) |
 | LovyanGFX | Panel_ST7796 있음 | Panel_ILI9488 있음 | 위 LovyanGFX 링크 |
@@ -171,11 +174,10 @@ ST7796과 ILI9488 비교 (SPI):
 - 화면 모듈 PCB에서 표시 영역의 위치, 고정 구멍의 지름과 간격. LCDwiki 페이지 본문에 수치가 없고 도면 이미지는 읽지 못했다.
 - 화면 모듈의 핀 헤더가 납땜된 방향(앞/뒤)과 위치. 틀 PCB가 화면 위에 올라가는 구조에서 모듈 헤더를 어떻게 틀 PCB나 MCU 보드로 잇는지는 실물을 보고 정해야 한다.
 - 빨간 PCB의 3.5인치 ST7796S(비 IPS) SPI 모듈의 공식 문서. LCDwiki에서 찾지 못했다.
-- ST7796, ILI9488의 SPI 최대 클록. 데이터시트를 읽지 않았다. 포럼 글만 있어 수치를 적지 않았다.
+- ILI9488이 4선 SPI에서 RGB565를 받는지. 데이터시트 4.7.2절은 65K 색(DBI 101)을 지원 형식으로 적는데, 2.2절에 적은 라이브러리들은 픽셀당 3바이트로 보낸다. 실물로 확인하지 못했다.
 - TFT_eSPI의 ST7796 지원 여부. 파일을 읽지 않았다.
 - 호환 MCU 보드(Waveshare, YD-ESP32-S3 등)의 열 간격, 폭, 핀 순서. Waveshare 페이지는 403으로 읽지 못했다. YD-ESP32-S3의 63.5 × 28mm는 제3자 정리 사이트 값이다.
 - 공식 DevKitC-1의 USB 커넥터 종류와 부품 포함 높이.
-- ESP32-S3 데이터시트 원문의 스트래핑 핀 표. 하드웨어 설계 가이드로 대신 확인했다.
 - C&K PTS810 데이터시트 원문(작동력 목록, 행정, 수명). Littelfuse 403, Farnell·Arrow 응답 없음. 랜드 패턴은 KiCad 공식 풋프린트로 확인했다.
 - XKB TS-1187A 데이터시트 원문. LCSC 상품 페이지와 KiCad 풋프린트로만 확인했다.
 - 3×4mm, 3×6mm, 6×6mm급 범용(HRO, XKB 등) 택트 스위치의 공통 랜드와 품번. Omron B3FS도 확인하지 않았다.

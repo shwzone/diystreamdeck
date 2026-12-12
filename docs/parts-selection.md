@@ -66,7 +66,7 @@ ST7796과 ILI9488 비교 (SPI):
 - 같은 빨간 PCB에 ST7796S를 올린 3.5인치 모듈(판매명 "3.5 inch SPI ST7796S")은 LCDwiki 문서를 찾지 못했다. LCDwiki가 ST7796S로 문서화한 것은 4.0인치(MSP4020/4021)뿐이다. 
 - 펌웨어는 ST7796과 ILI9488을 둘 다 지원하도록 만든다. 차이는 초기화 명령과 픽셀 형식(2바이트/3바이트)뿐이므로 설정값 하나로 고른다. 그러면 화면은 드라이버가 달라도 대체된다.
 - MSP3520 계열은 VCC 3.3~5V, 신호 3.3V(TTL)로 적혀 있다. MSP3525 계열은 동작 전압 5.0V에 레벨 변환 회로가 있어 3.3V MCU와 호환된다고 적혀 있다. VCC는 5V 핀에서 공급하면 두 계열 모두 맞는다.
-- LED 핀은 high에서 켜진다(MSP3520). PWM으로 밝기를 조절한다. MSP3525의 백라이트 전류는 95mA(LED 6개)다.
+- LED 핀은 high에서 켜진다. PWM으로 밝기를 조절한다. MSP3525의 백라이트 전류는 95mA(LED 6개)다. 두 모듈 모두 LED 핀이 모듈 안의 트랜지스터(MSP3525는 BSS138, MSP3520은 S8050)를 거치므로 이 전류는 GPIO로 흐르지 않는다([MSP3525/3526 회로도](https://www.lcdwiki.com/res/MSP3525_MSP3526/3.5inch_SPI_Module_MSP3525_MSP3526_Schematic.pdf), [MSP3520 회로도](https://www.lcdwiki.com/res/MSP3520/3.5%E5%AF%B8SPI%E6%A8%A1%E5%9D%97%E5%8E%9F%E7%90%86%E5%9B%BE.pdf)). 회로는 [design.md](design.md) 4장 "백라이트"에 있다.
 
 ### 2.3 키 스위치
 
@@ -174,9 +174,9 @@ ST7796과 ILI9488 비교 (SPI):
 - 화면 모듈 PCB에서 표시 영역의 위치, 고정 구멍의 지름과 간격. LCDwiki 페이지 본문에 수치가 없고 도면 이미지는 읽지 못했다.
 - 화면 모듈의 핀 헤더가 납땜된 방향(앞/뒤)과 위치. 틀 PCB가 화면 위에 올라가는 구조에서 모듈 헤더를 어떻게 틀 PCB나 MCU 보드로 잇는지는 실물을 보고 정해야 한다.
 - 빨간 PCB의 3.5인치 ST7796S(비 IPS) SPI 모듈의 공식 문서. LCDwiki에서 찾지 못했다.
-- ILI9488이 4선 SPI에서 RGB565를 받는지. 데이터시트 4.7.2절은 65K 색(DBI 101)을 지원 형식으로 적는데, 2.2절에 적은 라이브러리들은 픽셀당 3바이트로 보낸다. 실물로 확인하지 못했다.
+- ILI9488이 4선 SPI에서 RGB565를 받는지. 데이터시트 4.7.2절은 65K 색(DBI 101)을 지원 형식으로 적는다. 반면 [TFT_eSPI](https://raw.githubusercontent.com/Bodmer/TFT_eSPI/master/TFT_Drivers/ILI9488_Init.h)는 SPI에서 3Ah에 66h(18비트)를 쓰고, [esp_lcd_ili9488 소스](https://raw.githubusercontent.com/atanisoft/esp_lcd_ili9488/main/esp_lcd_ili9488.c)에는 SPI에서 16비트가 동작하지 않는다는 주석이 있다. 칩 제조사의 설명은 찾지 못했다. 픽셀당 3바이트를 기준으로 한다.
 - TFT_eSPI의 ST7796 지원 여부. 파일을 읽지 않았다.
-- 호환 MCU 보드(Waveshare, YD-ESP32-S3 등)의 열 간격, 폭, 핀 순서. Waveshare 페이지는 403으로 읽지 못했다. YD-ESP32-S3의 63.5 × 28mm는 제3자 정리 사이트 값이다.
+- 호환 MCU 보드(Waveshare, YD-ESP32-S3 등)의 열 간격과 폭. YD-ESP32-S3의 63.5 × 28mm는 제3자 정리 사이트 값이다. 핀 순서는 YD-ESP32-S3만 공식 보드와 같음을 확인했다([YD-ESP32-S3 README](https://raw.githubusercontent.com/vcc-gnd/YD-ESP32-S3/main/README.md), RGB LED는 GPIO48). Waveshare는 순서가 그림으로만 있어 대조하지 못했다.
 - 공식 DevKitC-1의 USB 커넥터 종류와 부품 포함 높이.
 - C&K PTS810 데이터시트 원문(작동력 목록, 행정, 수명). Littelfuse 403, Farnell·Arrow 응답 없음. 랜드 패턴은 KiCad 공식 풋프린트로 확인했다.
 - XKB TS-1187A 데이터시트 원문. LCSC 상품 페이지와 KiCad 풋프린트로만 확인했다.
